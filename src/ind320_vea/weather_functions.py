@@ -22,6 +22,7 @@ PRECIPITATION_REGIONS = ("RV", "RS", "R\u00D8", "RM", "RN")
 
 
 def weather_regions_for_area(selected_area):
+    # Translate the app's area selection to the weather-region names used below.
     area_type, area_number = selected_area
     area_number = int(area_number)
 
@@ -40,6 +41,7 @@ def get_weather_coordinates():
 
     electricity_path = PROJECT_ROOT / "Notebooks" / "data" / "Budområder" / "Budområder.shp"
     electricity_areas = gpd.read_file(electricity_path)
+    # Reuse a fixed set of points so each download covers the same locations.
     electricity_points = electricity_areas.geometry.sample_points(
         size=1000, random_state=42
     ).to_crs(epsg=4326)
@@ -54,6 +56,7 @@ def get_weather_coordinates():
         PROJECT_ROOT / "Notebooks" / "data" / "NVE_Region" / "NVE_Region.shp"
     )
     precipitation_areas = gpd.read_file(precipitation_path, encoding="UTF-8")
+    # Convert the NVE region samples to WGS84, which is the coordinate system used by the API.
     precipitation_points = precipitation_areas.geometry.sample_points(
         size=1000, random_state=42
     ).to_crs(epsg=4326)
@@ -75,6 +78,7 @@ def validate_weather_dates(start_date, end_date):
     start_date = pd.Timestamp(start_date).date()
     end_date = pd.Timestamp(end_date).date()
 
+    # Keep requests within the archive's available dates and limit each download to one year.
     if start_date < date(1940, 1, 1):
         raise ValueError("ERA5 data is available from 1940-01-01.")
     if end_date > date.today():
@@ -87,6 +91,7 @@ def validate_weather_dates(start_date, end_date):
 
 
 def weather_data_session_key(selected_area, start_date, end_date):
+    # Use normalized dates so this key matches the selected area and download period.
     area_type, area_number = selected_area
     start_date, end_date = validate_weather_dates(start_date, end_date)
     return (
@@ -99,6 +104,7 @@ def weather_data_session_key(selected_area, start_date, end_date):
 
 @st.cache_resource
 def get_openmeteo_client():
+    # Reuse the client, cache HTTP responses for a day, and retry temporary failures.
     cache_session = requests_cache.CachedSession(
         backend="memory",
         expire_after=86400,
@@ -111,6 +117,7 @@ def average_weather_responses(responses):
     if not responses:
         raise ValueError("The Open-Meteo API returned no responses.")
 
+    # Accumulate each hour across locations, counting only measurements that are present.
     time_index = None
     temperature_sum = None
     temperature_count = None
@@ -180,6 +187,7 @@ def download_weather_data(
         for point in coordinates_by_region[region]
     ]
 
+    # Keep requests manageable and report progress between batches.
     batch_size = 25
     batch_count = (len(coordinates) + batch_size - 1) // batch_size
     batch_averages = []
@@ -210,6 +218,7 @@ def download_weather_data(
             "end_date": end_date.isoformat(),
             "hourly": ["temperature_2m", "precipitation"],
             "models": "era5",
+            # UTC keeps hourly timestamps consistent across locations and dates.
             "timezone": "UTC",
         }
         responses = client.weather_api(WEATHER_API_URL, params=params, timeout=45)
@@ -226,6 +235,7 @@ def download_weather_data(
                 f"Downloaded batch {batch_number} of {batch_count}.",
             )
 
+    # Weight each batch mean by its number of locations, including the smaller last batch.
     weighted_batches = []
     for batch_average, batch_start in zip(
         batch_averages,
@@ -242,6 +252,7 @@ def download_weather_data(
         .reset_index()
     )
     expected_hours = ((end_date - start_date).days + 1) * 24
+    # Confirm the download returned every requested hour before passing it to the app.
     if len(weather_data) != expected_hours:
         raise ValueError(
             f"Expected {expected_hours} hourly values from {start_date} to {end_date}, "
